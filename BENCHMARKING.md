@@ -21,8 +21,17 @@ Run:
 python benchmark.py benchmark_manifest.jsonl --output benchmark_report.json
 ```
 
+Add `--deep` to score the Claude forensic agent instead of the quick scan
+(this calls the Anthropic API once per video, so it costs API credits):
+
+```bash
+python benchmark.py benchmark_manifest.jsonl --deep --output benchmark_report.json
+```
+
+The website's “Measured accuracy” card reads `benchmark_report.json`.
+
 The report includes sample count, class balance, accuracy, precision, recall,
 specificity, F1, balanced accuracy, a confusion matrix, and per-item results.
-The website's `/api/benchmark` endpoint exposes the same report. If the
-manifest is absent, the website says “not measured” rather than showing a
+The website's `/api/benchmark` endpoint exposes the summary (without per-file
+details). If no report exists, the website says “not measured” rather than showing a
 marketing number.

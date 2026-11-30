@@ -1,53 +1,74 @@
 # AI Video Detector
 
-## Overview
+Flask web app that checks whether a video (upload or YouTube link) is AI-generated.
 
-A Flask-based web application that allows users to upload videos and detect if they are AI-generated. The application provides a drag-and-drop interface for video uploads, performs analysis on the uploaded files, and returns detection results with confidence scores and detailed factors.
+## How detection works
 
-## User Preferences
+1. **Quick scan** (always, free, local):
+   - Content Credentials (C2PA) manifest naming an AI generator → strong AI evidence
+   - Encoder/comment tags naming AI tools (Sora, Runway, Veo, Kling…) → strong AI evidence
+   - Phone/camera make, model and GPS tags → authenticity evidence
+   - Frame statistics (grain, palette, motion between adjacent frames) and filename words → weak hints only.
+     Weak hints can never produce an "AI" verdict on their own.
+2. **Deep AI scan** (optional, uses a plan's deep-scan quota): a Claude forensic agent
+   (`agent_detector.py`) looks at frames, zooms into hands/faces/text, checks consecutive-frame
+   strips for morphing or flicker, reads metadata, then submits a calibrated verdict with evidence.
+   Hard provenance evidence (C2PA / AI encoder tag) still overrides the agent.
 
-Preferred communication style: Simple, everyday language.
+## Files
 
-## System Architecture
+- `app.py` – routes: analysis, auth, billing, feedback, benchmark
+- `detect_ai_video.py` – quick scan (metadata, C2PA, filename, frame heuristics)
+- `frame_analyzer.py` – frame extraction and statistics
+- `agent_detector.py` – Claude tool-using agent
+- `accounts.py` – SQLite users, plans, monthly quotas
+- `billing.py` – Stripe Checkout, customer portal, webhooks
+- `benchmark.py` – accuracy measurement on a labeled dataset (see `BENCHMARKING.md`)
+- `tests/` – `python -m pytest` (needs ffmpeg)
 
-### Frontend Architecture
-- Single-page web interface using vanilla HTML, CSS, and JavaScript
-- Templates served from `/templates` directory using Flask's Jinja2 templating
-- Modern dark theme UI with Inter font from Google Fonts
-- Drag-and-drop file upload functionality
+## Plans (per calendar month)
 
-### Backend Architecture
-- **Framework**: Flask web server running on port 5000
-- **Entry Point**: `app.py` - handles routing and file upload processing
-- **Detection Logic**: `detect_ai_video.py` - contains the `analyze_video_characteristics()` function
-- **File Handling**: Werkzeug's `secure_filename` for safe file uploads
+| Plan | Price | Quick scans | Deep AI scans |
+|------|-------|-------------|---------------|
+| Guest (no account) | $0 | 3 | 0 |
+| Free account | $0 | 15 | 3 |
+| Creator | $9 | 300 | 100 |
+| Studio | $29 | 2,000 | 600 |
 
-### Detection Algorithm
-The AI detection uses heuristic scoring based on:
-1. File size patterns (smaller files score higher)
-2. Filename keywords (AI-related terms like 'deepfake', 'synthetic', etc.)
-3. File extension analysis (uncommon formats scored higher)
-4. File creation time metadata
+Change limits in `accounts.PLANS` and the prices shown in `templates/index.html`.
 
-A score above 0.3 (30%) marks a video as potentially AI-generated.
+## Configuration (Secrets / environment variables)
 
-### File Upload Configuration
-- **Upload Directory**: `/uploads` (created automatically)
-- **Allowed Extensions**: mp4, mov, avi, mkv, webm, flv, m4v
-- **Max File Size**: 500MB
+| Variable | Needed for |
+|----------|------------|
+| `SECRET_KEY` | **Required in production** – signs login cookies (any long random string) |
+| `ANTHROPIC_API_KEY` | Deep AI scan (Claude agent). Without it the toggle is disabled |
+| `AGENT_MODEL` / `AGENT_EFFORT` / `AGENT_MAX_TURNS` | Optional agent tuning (defaults: `claude-opus-5-5`, `medium`, `8`) |
+| `STRIPE_SECRET_KEY` | Subscriptions |
+| `STRIPE_PRICE_CREATOR`, `STRIPE_PRICE_STUDIO` | Recurring monthly Price IDs from Stripe |
+| `STRIPE_WEBHOOK_SECRET` | Signing secret of the webhook endpoint |
+| `PUBLIC_BASE_URL` | Optional, e.g. `https://yourdomain.com` (checkout return URLs) |
+| `DATABASE_PATH` | Optional, defaults to `data/app.db` |
+| `SESSION_COOKIE_SECURE=1` | Set when served over HTTPS |
+| `RESEND_API_KEY`, `FEEDBACK_EMAIL` | Optional feedback emails |
 
-### API Endpoints
-- `GET /` - Serves the main upload interface
-- `POST /api/analyze` - Accepts video file uploads and returns JSON analysis results
+### Stripe setup
 
-## External Dependencies
+1. In Stripe → Product catalog, create **Creator** ($9/month) and **Studio** ($29/month) recurring prices; copy their `price_...` IDs.
+2. In Stripe → Developers → Webhooks, add endpoint `https://YOUR-DOMAIN/api/stripe/webhook` with events
+   `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`,
+   `customer.subscription.deleted`. Copy the signing secret.
+3. Enable the Customer Portal (Settings → Billing → Customer portal) so users can cancel / switch plans.
+4. Set the secrets above and redeploy. Test with Stripe test-mode keys and card `4242 4242 4242 4242` first.
 
-### Python Packages
-- **Flask 2.3.3**: Web framework for serving the application
-- **Werkzeug 2.3.7**: WSGI utilities and secure file handling
+## Run
 
-### External Resources
-- **Google Fonts CDN**: Inter font family for UI typography
+```bash
+pip install -r requirements.txt   # also needs ffmpeg on the system
+python app.py                     # dev
+gunicorn --bind=0.0.0.0:5000 --workers=2 --threads=4 --timeout=300 app:app   # prod
+```
 
-### Database
-- None - the application is stateless and does not persist data beyond temporary file uploads
+The long `--timeout` matters: a deep scan can take 30–90 seconds.
+
+Uploaded videos are deleted right after analysis.

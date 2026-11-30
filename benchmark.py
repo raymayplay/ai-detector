@@ -27,8 +27,12 @@ def _metric(numerator: int, denominator: int) -> float | None:
     return round(numerator / denominator, 4) if denominator else None
 
 
-def run_benchmark(manifest_path: str) -> dict[str, Any]:
-    """Run the detector against every labeled item in a JSONL manifest."""
+def run_benchmark(manifest_path: str, deep: bool = False) -> dict[str, Any]:
+    """Run the detector against every labeled item in a JSONL manifest.
+
+    With ``deep=True`` each item is also investigated by the Claude agent and the
+    combined verdict is scored (this calls the Anthropic API and costs money).
+    """
     manifest_path = os.path.abspath(manifest_path)
     root = os.path.dirname(manifest_path)
     items: list[dict[str, Any]] = []
@@ -59,6 +63,14 @@ def run_benchmark(manifest_path: str) -> dict[str, Any]:
                 continue
 
             result = analyze_video_characteristics(video_path)
+            if deep:
+                from agent_detector import combine_results, run_agent
+                agent = run_agent(video_path, heuristic=result)
+                combined = combine_results(result, agent)
+                result["is_ai_generated"] = combined["is_ai"]
+                result["ai_score"] = combined["score"]
+                result["confidence"] = combined["confidence"]
+                result["detection_factors"] = agent["ai_evidence"] or result["detection_factors"]
             items.append({
                 "path": relative_path,
                 "source": item.get("source", "unspecified"),
@@ -95,6 +107,7 @@ def run_benchmark(manifest_path: str) -> dict[str, Any]:
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "manifest": os.path.basename(manifest_path),
+        "mode": "deep (Claude agent + heuristics)" if deep else "quick (heuristics only)",
         "sample_count": len(items),
         "class_counts": {"ai": ai_count, "authentic": authentic_count},
         "metrics": {
@@ -124,8 +137,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", help="Path to a labeled JSONL manifest")
     parser.add_argument("--output", help="Optional JSON report output path")
+    parser.add_argument("--deep", action="store_true", help="Also run the Claude agent (uses API credits)")
     args = parser.parse_args()
-    report = run_benchmark(args.manifest)
+    report = run_benchmark(args.manifest, deep=args.deep)
     rendered = json.dumps(report, indent=2)
     if args.output:
         with open(args.output, "w", encoding="utf-8") as output:

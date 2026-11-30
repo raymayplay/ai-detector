@@ -16,68 +16,89 @@ import os
 import subprocess
 import tempfile
 import shutil
-from typing import Optional
 
 try:
     import numpy as np
-    from PIL import Image, ImageFilter
+    from PIL import Image
     _LIBS_OK = True
 except ImportError:
     _LIBS_OK = False
 
 
-def extract_frames(video_path: str, num_frames: int = 10, max_dim: int = 320) -> list:
-    """Extract evenly spaced frames from a video. Returns list of PIL Images."""
-    if not _LIBS_OK:
-        return []
-
-    tmpdir = tempfile.mkdtemp(prefix="frames_")
+def _probe_duration(video_path: str) -> float:
     try:
-        # Get duration
         probe = subprocess.run(
             ['ffprobe', '-v', 'quiet', '-show_entries', 'format=duration',
              '-of', 'default=noprint_wrappers=1:nokey=1', video_path],
             capture_output=True, text=True, timeout=15
         )
+        return float(probe.stdout.strip())
+    except (ValueError, AttributeError, subprocess.TimeoutExpired, FileNotFoundError, OSError):
+        return 0.0
+
+
+def sample_timestamps(duration: float, num_frames: int, analyze_until: float = 60.0) -> list:
+    """Evenly spaced timestamps strictly inside the clip (works for very short clips)."""
+    if duration <= 0:
+        return []
+    window = min(duration, analyze_until)
+    step = window / (num_frames + 1)
+    return [round(step * (i + 1), 3) for i in range(num_frames)]
+
+
+def extract_frame_at(video_path: str, ts: float, max_dim: int = 320, count: int = 1) -> list:
+    """Extract ``count`` consecutive frames starting at ``ts`` seconds."""
+    if not _LIBS_OK:
+        return []
+    tmpdir = tempfile.mkdtemp(prefix="frames_")
+    try:
+        out_pattern = os.path.join(tmpdir, "f%03d.png")
+        cmd = [
+            'ffmpeg', '-loglevel', 'error', '-y',
+            '-ss', f'{max(ts, 0):.3f}', '-i', video_path,
+            '-frames:v', str(count),
+            '-vf', f"scale='min({max_dim},iw)':-2",
+            out_pattern,
+        ]
         try:
-            duration = float(probe.stdout.strip())
-        except (ValueError, AttributeError):
-            duration = 0.0
-
-        if duration <= 0:
+            subprocess.run(cmd, capture_output=True, timeout=20)
+        except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
             return []
-
-        # Cap total work: never analyze more than first 60 seconds
-        analyze_until = min(duration, 60.0)
-        # Pick 'num_frames' evenly spaced timestamps inside the first analyze_until seconds
-        step = max(analyze_until / (num_frames + 1), 0.5)
-        timestamps = [round(step * (i + 1), 2) for i in range(num_frames)]
-
         frames = []
-        for i, ts in enumerate(timestamps):
-            out_path = os.path.join(tmpdir, f"f{i:03d}.jpg")
-            cmd = [
-                'ffmpeg', '-loglevel', 'error', '-y',
-                '-ss', str(ts), '-i', video_path,
-                '-frames:v', '1',
-                '-vf', f'scale={max_dim}:-1',
-                out_path,
-            ]
+        for name in sorted(os.listdir(tmpdir)):
             try:
-                subprocess.run(cmd, capture_output=True, timeout=10)
-            except subprocess.TimeoutExpired:
-                continue
-            if os.path.isfile(out_path):
-                try:
-                    img = Image.open(out_path).convert('RGB')
-                    img.load()
-                    frames.append(img)
-                except Exception:
-                    pass
-
+                img = Image.open(os.path.join(tmpdir, name)).convert('RGB')
+                img.load()
+                frames.append(img)
+            except Exception:
+                pass
         return frames
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def extract_frames(video_path: str, num_frames: int = 8, max_dim: int = 320,
+                   with_pairs: bool = False):
+    """Extract evenly spaced frames from a video.
+
+    Returns a list of PIL Images. With ``with_pairs=True`` returns a list of
+    (frame, next_frame_or_None) tuples, where next_frame is the frame directly
+    after it — used to measure real short-term motion rather than comparing
+    frames several seconds apart.
+    """
+    if not _LIBS_OK:
+        return []
+    duration = _probe_duration(video_path)
+    out = []
+    for ts in sample_timestamps(duration, num_frames):
+        got = extract_frame_at(video_path, ts, max_dim=max_dim, count=2 if with_pairs else 1)
+        if not got:
+            continue
+        if with_pairs:
+            out.append((got[0], got[1] if len(got) > 1 else None))
+        else:
+            out.append(got[0])
+    return out
 
 
 def _laplacian_variance(gray: 'np.ndarray') -> float:
@@ -93,9 +114,6 @@ def _laplacian_variance(gray: 'np.ndarray') -> float:
 
 def _saturation(rgb: 'np.ndarray') -> float:
     """Mean saturation in [0, 1] using HSV-like calculation."""
-    r = rgb[..., 0].astype(np.float32) / 255.0
-    g = rgb[..., 1].astype(np.float32) / 255.0
-    b = rgb[..., 2].astype(np.float32) / 255.0
     mx = np.max(rgb, axis=-1).astype(np.float32) / 255.0
     mn = np.min(rgb, axis=-1).astype(np.float32) / 255.0
     sat = np.where(mx > 0, (mx - mn) / np.maximum(mx, 1e-6), 0.0)
@@ -147,9 +165,10 @@ def analyze_frames(video_path: str) -> dict:
     if not _LIBS_OK:
         return result
 
-    frames = extract_frames(video_path, num_frames=10, max_dim=320)
-    if len(frames) < 4:
+    pairs = extract_frames(video_path, num_frames=8, max_dim=320, with_pairs=True)
+    if len(pairs) < 3:
         return result
+    frames = [p[0] for p in pairs]
 
     arrays = [np.asarray(f) for f in frames]
     grays = [np.asarray(f.convert('L')) for f in frames]
@@ -160,10 +179,13 @@ def analyze_frames(video_path: str) -> dict:
     laps = [_laplacian_variance(g) for g in grays]
     palette = [_palette_concentration(a) for a in arrays]
 
-    # Temporal: mean absolute difference between consecutive frames (resized aligned)
+    # Temporal: mean absolute difference between each frame and the frame right after it.
     diffs = []
-    for i in range(1, len(grays)):
-        a, b = grays[i - 1].astype(np.int16), grays[i].astype(np.int16)
+    for frame, nxt in pairs:
+        if nxt is None or nxt.size != frame.size:
+            continue
+        a = np.asarray(frame.convert('L')).astype(np.int16)
+        b = np.asarray(nxt.convert('L')).astype(np.int16)
         diffs.append(float(np.abs(a - b).mean()))
 
     sat_mean = float(np.mean(sats))
@@ -210,12 +232,14 @@ def analyze_frames(video_path: str) -> dict:
         )
 
     # 3. Suspicious motion characteristics: too smooth or weirdly inconsistent
-    if 0 < diff_mean < 4:
-        score += 0.15
+    # (adjacent-frame differences; static shots are common in real footage too,
+    # so this is a weak signal)
+    if 0 < diff_mean < 0.6:
+        score += 0.05
         result["factors"].append(
-            f"Very smooth motion across frames (mean diff={diff_mean:.2f})"
+            f"Almost no frame-to-frame change (mean diff={diff_mean:.2f})"
         )
-    if diff_std > diff_mean * 1.5 and diff_mean > 2:
+    if len(diffs) >= 3 and diff_std > diff_mean * 1.5 and diff_mean > 2:
         score += 0.10
         result["factors"].append(
             f"Inconsistent motion / temporal flicker (diff std={diff_std:.2f})"
@@ -225,21 +249,23 @@ def analyze_frames(video_path: str) -> dict:
     if edge_std < 0.005 and edge_mean > 0:
         score += 0.10
         result["factors"].append(
-            f"Unnaturally consistent edge density across frames"
+            "Unnaturally consistent edge density across frames"
         )
 
     # 5. Very high palette concentration alone (single tone scenes)
-    if palette_mean > 0.7:
+    if palette_mean > 0.85:
         score += 0.10
         result["factors"].append(
             f"Extremely concentrated color palette ({palette_mean:.0%} of pixels in 16 buckets)"
         )
 
     # Soft authenticity hints
-    if 8 < diff_mean < 40 and 0.05 < edge_mean < 0.4 and lap_mean > 200:
+    if 1 < diff_mean < 30 and 0.05 < edge_mean < 0.4 and lap_mean > 200:
         result["authenticity_factors"].append(
             "Natural motion, detail, and edge variation across frames"
         )
 
-    result["score"] = round(min(score, 0.7), 4)
+    # Frame statistics are weak evidence; cap them so they can never produce an
+    # "AI" verdict on their own (that needs provenance evidence or the agent).
+    result["score"] = round(min(score, 0.3), 4)
     return result
