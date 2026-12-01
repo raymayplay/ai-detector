@@ -3,7 +3,19 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AI Video Detector | Verify Authenticity</title>
+    {% set page_title = share.title ~ ' | AI Video Detector' if share else 'AI Video Detector — Check if a video is AI-generated' %}
+    {% set page_desc = share.description if share else 'Free tool to check whether a video was made by AI (Sora, Veo, Runway, deepfakes). Upload a file or paste a YouTube link and get the evidence, not just a score.' %}
+    <title>{{ page_title }}</title>
+    <meta name="description" content="{{ page_desc }}">
+    <link rel="canonical" href="{{ base_url }}{{ '/r/' ~ share.id if share else '/' }}">
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="{{ page_title }}">
+    <meta property="og:description" content="{{ page_desc }}">
+    <meta property="og:url" content="{{ base_url }}{{ '/r/' ~ share.id if share else '/' }}">
+    <meta name="twitter:card" content="summary">
+    {% if share %}<meta name="robots" content="noindex">{% endif %}
+    <meta name="theme-color" content="#0f172a">
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%236366f1'/%3E%3Cpath d='M22 18l26 14-26 14z' fill='white'/%3E%3C/svg%3E">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&display=swap" rel="stylesheet">
     <style>
         :root {
@@ -532,6 +544,77 @@
             }
         }
 
+        /* Account bar, modal, deep scan, agent report */
+        .account-bar {
+            display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; justify-content: space-between;
+            padding: 0.75rem 1rem; margin-bottom: 1.5rem; border-radius: 0.8rem;
+            background: rgba(30, 41, 59, 0.7); border: 1px solid rgba(255,255,255,0.08); font-size: 0.88rem;
+        }
+        .account-bar .plan-pill {
+            display: inline-block; padding: 0.1rem 0.6rem; border-radius: 999px; margin-left: 0.4rem;
+            background: rgba(99,102,241,0.2); color: #c7d2fe; font-weight: 600; font-size: 0.78rem;
+        }
+        .account-bar .usage { color: var(--text-muted); }
+        .link-btn {
+            background: none; border: 1px solid rgba(255,255,255,0.15); color: var(--text-main);
+            padding: 0.35rem 0.8rem; border-radius: 0.5rem; cursor: pointer; font: inherit; font-size: 0.84rem;
+        }
+        .link-btn:hover { border-color: var(--primary); }
+        .deep-toggle {
+            display: flex; align-items: flex-start; gap: 0.6rem; margin: 0 0 1.25rem; padding: 0.8rem 1rem;
+            border-radius: 0.7rem; background: rgba(99,102,241,0.08); border: 1px solid rgba(99,102,241,0.25);
+            font-size: 0.9rem; cursor: pointer;
+        }
+        .deep-toggle input { margin-top: 0.25rem; accent-color: var(--primary); width: 1rem; height: 1rem; }
+        .deep-toggle small { display: block; color: var(--text-muted); font-size: 0.8rem; }
+        .modal-backdrop {
+            position: fixed; inset: 0; background: rgba(2,6,23,0.75); display: none;
+            align-items: center; justify-content: center; z-index: 50; padding: 1rem;
+        }
+        .modal {
+            width: 100%; max-width: 380px; background: var(--card-bg); border-radius: 1rem; padding: 1.75rem;
+            border: 1px solid rgba(255,255,255,0.1);
+        }
+        .modal h3 { margin: 0 0 1rem; }
+        .modal .fb-input { margin-bottom: 0.75rem; width: 100%; box-sizing: border-box; }
+        .modal .switch { margin-top: 0.9rem; font-size: 0.85rem; color: var(--text-muted); text-align: center; }
+        .modal .switch a { color: #a5b4fc; cursor: pointer; }
+        #auth-error { color: var(--danger); min-height: 1.2rem; font-size: 0.85rem; margin-bottom: 0.5rem; }
+        .agent-report {
+            margin-top: 1rem; padding: 1rem; border-radius: 0.7rem; text-align: left;
+            background: rgba(99,102,241,0.08); border: 1px solid rgba(99,102,241,0.3);
+        }
+        .agent-report .factor-title { color: #c7d2fe; }
+        .agent-steps { font-family: ui-monospace, monospace; font-size: 0.75rem; color: var(--text-muted); }
+        .notice { margin-top: 0.75rem; font-size: 0.85rem; color: #fbbf24; }
+        .status-action { color: #a5b4fc; cursor: pointer; text-decoration: underline; }
+
+        .progress-steps { list-style: none; padding: 0; margin: 0.75rem auto 0; max-width: 460px; text-align: left; font-size: 0.85rem; }
+        .progress-steps li { padding: 0.2rem 0; color: var(--text-muted); }
+        .progress-steps li::before { content: '✓ '; color: var(--success); }
+        .progress-steps li.current { color: var(--text-main); }
+        .progress-steps li.current::before { content: '⏳ '; }
+        .result-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; justify-content: center; margin-top: 1rem; }
+        .beta-banner { text-align: center; margin: -1.5rem 0 1.5rem; color: #a5b4fc; font-size: 0.9rem; }
+        .history-list { list-style: none; padding: 0; margin: 1rem 0 0; }
+        .history-list li { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem;
+            padding: 0.6rem 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-size: 0.88rem; }
+        .history-list a { color: var(--text-main); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .history-list a:hover { color: #a5b4fc; }
+        .tag { font-size: 0.75rem; padding: 0.1rem 0.5rem; border-radius: 999px; white-space: nowrap; }
+        .tag-ai { background: rgba(239,68,68,0.15); color: #fca5a5; }
+        .tag-real { background: rgba(16,185,129,0.15); color: #6ee7b7; }
+        footer a { color: var(--text-muted); }
+
+        @media print {
+            body { background: #fff !important; color: #111 !important; }
+            .account-bar, .deep-toggle, .tabs, #upload-section, #url-section, #status, .share-section,
+            .feedback-card, .info-section, .pricing-section, footer, .result-actions, .raw-output, .beta-banner { display: none !important; }
+            .main-card, .agent-report, .result-stat { background: #fff !important; border-color: #ccc !important; box-shadow: none !important; }
+            .container { margin: 0 auto; }
+            * { color: #111 !important; -webkit-text-fill-color: #111 !important; }
+        }
+
         /* Loading Spinner */
         .spinner {
             display: none;
@@ -555,8 +638,26 @@
             <h1>AI Video Detector</h1>
             <p class="subtitle">Next-generation synthetic media verification</p>
         </header>
+        <p class="beta-banner" id="beta-banner" style="display:none;">Free during beta — create an account for more scans.</p>
+
+        <div class="account-bar" id="account-bar">
+            <div>
+                <span id="account-label">Guest</span><span class="plan-pill" id="plan-pill">Guest</span>
+                <div class="usage" id="usage-label">Loading…</div>
+            </div>
+            <div style="display:flex; gap:0.5rem;" id="account-actions"></div>
+        </div>
 
         <main class="main-card">
+            <label class="deep-toggle" id="deep-toggle-wrap">
+                <input type="checkbox" id="deep-toggle">
+                <span>
+                    <strong>Deep AI scan</strong> — a Claude forensic agent inspects frames, zooms into faces,
+                    hands and text, and checks motion consistency before giving a verdict.
+                    <small id="deep-note">Slower (about 30–90 seconds). Uses one deep scan from your plan.</small>
+                </span>
+            </label>
+
             <div class="tabs">
                 <button class="tab-btn active" id="upload-tab-btn">Upload Video</button>
                 <button class="tab-btn" id="url-tab-btn">YouTube Link</button>
@@ -576,7 +677,7 @@
                 <div class="url-input-zone" id="url-zone">
                     <div class="spinner" id="url-spinner"></div>
                     <span class="upload-icon">🔗</span>
-                    <p id="url-text">Paste YouTube URL to analyze metadata</p>
+                    <p id="url-text">Paste a YouTube link to analyze the video</p>
                     <div class="copy-link-box" id="url-box" style="margin-top: 1rem;">
                         <input type="text" id="youtube-url" placeholder="https://www.youtube.com/watch?v=...">
                         <button class="btn" id="analyze-url-btn" style="margin-top: 0; padding: 0.5rem 1.5rem;">Analyze</button>
@@ -598,6 +699,12 @@
                 </div>
             </div>
         </main>
+
+        <section class="info-section info-card" id="history-section" style="display:none;">
+            <h2>My scans</h2>
+            <p>Your recent results. Open one to see the full evidence or share it.</p>
+            <ul class="history-list" id="history-list"></ul>
+        </section>
 
         <section class="feedback-card">
             <h2 class="feedback-title">Share Your Feedback</h2>
@@ -655,15 +762,15 @@
 
         <section class="pricing-section" id="pricing">
             <h2>Simple pricing</h2>
-            <p>Free screening is available now. Paid limits will only activate after checkout is connected.</p>
+            <p>Start free. Upgrade when you need more scans or deep AI investigations. Cancel anytime.</p>
             <div class="pricing-grid">
                 <article class="price-card">
                     <h3>Free</h3>
                     <div class="price">$0</div>
                     <ul>
-                        <li>Basic upload and YouTube checks</li>
-                        <li>Evidence and confidence details</li>
-                        <li>No payment required</li>
+                        <li>15 quick scans / month</li>
+                        <li>3 deep AI scans / month</li>
+                        <li>Guests: 3 quick scans, no sign-up</li>
                     </ul>
                     <button class="btn plan-btn" data-plan="free">Use free</button>
                 </article>
@@ -671,9 +778,9 @@
                     <h3>Creator</h3>
                     <div class="price">$9 <small>/ month</small></div>
                     <ul>
-                        <li>Higher monthly analysis limits</li>
-                        <li>Downloadable result reports</li>
-                        <li>Priority processing</li>
+                        <li>300 quick scans / month</li>
+                        <li>100 deep AI scans / month</li>
+                        <li>Full evidence &amp; agent trace</li>
                     </ul>
                     <button class="btn plan-btn" data-plan="creator">Upgrade</button>
                 </article>
@@ -681,15 +788,15 @@
                     <h3>Studio</h3>
                     <div class="price">$29 <small>/ month</small></div>
                     <ul>
-                        <li>Team usage and larger limits</li>
-                        <li>Benchmark exports</li>
+                        <li>2,000 quick scans / month</li>
+                        <li>600 deep AI scans / month</li>
                         <li>Priority support</li>
                     </ul>
                     <button class="btn plan-btn" data-plan="studio">Upgrade</button>
                 </article>
             </div>
             <div id="billing-status" class="benchmark-status" style="text-align:center;">
-                Checkout is being connected. Free analysis remains available.
+                Secure checkout by Stripe. Manage or cancel from your account at any time.
             </div>
         </section>
 
@@ -703,8 +810,20 @@
         </section>
     </div>
 
+    <div class="modal-backdrop" id="auth-modal">
+        <form class="modal" id="auth-form">
+            <h3 id="auth-title">Create your free account</h3>
+            <input type="email" id="auth-email" class="fb-input" placeholder="Email" required autocomplete="email">
+            <input type="password" id="auth-password" class="fb-input" placeholder="Password (8+ characters)" required minlength="8" autocomplete="new-password">
+            <div id="auth-error"></div>
+            <button class="btn" type="submit" id="auth-submit" style="width:100%; margin-top:0;">Sign up</button>
+            <div class="switch" id="auth-switch"></div>
+            <div class="switch"><a id="auth-close">Cancel</a></div>
+        </form>
+    </div>
+
     <footer>
-        &copy; 2026 AI Video Detector. All rights reserved.
+        &copy; 2026 AI Video Detector · <a href="/privacy">Privacy</a>
     </footer>
 
     <script>
@@ -803,8 +922,9 @@
 
             const formData = new FormData();
             formData.append('video', file);
+            formData.append('deep', deepToggle.checked ? '1' : '0');
 
-            status.innerText = 'Analyzing media...';
+            status.innerText = deepToggle.checked ? 'Deep AI scan running — the agent is inspecting your video…' : 'Analyzing media...';
             status.style.color = 'var(--text-main)';
             results.style.display = 'none';
             spinner.style.display = 'block';
@@ -817,21 +937,15 @@
                     method: 'POST',
                     body: formData
                 });
-                const result = await response.json();
+                let result = await response.json();
+                if (result.status === 'queued') result = await pollJob(result);
 
                 spinner.style.display = 'none';
                 uploadIcon.style.display = 'block';
                 uploadText.style.display = 'block';
                 selectBtn.style.display = 'inline-block';
 
-                if (result.status === 'success') {
-                    status.innerText = '';
-                    results.style.display = 'block';
-                    renderDetectionResult(result.data);
-                } else {
-                    status.innerText = 'Error: ' + result.message;
-                    status.style.color = 'var(--danger)';
-                }
+                handleApiResult(result);
             } catch (err) {
                 spinner.style.display = 'none';
                 uploadIcon.style.display = 'block';
@@ -842,7 +956,7 @@
             }
         }
 
-        function renderDetectionResult(data) {
+        function renderDetectionResult(data, scanId) {
             const isAi = data.is_ai;
             const confidence = data.confidence || 'Medium';
             const factors = data.factors || [];
@@ -865,6 +979,25 @@
             }
 
             let html = '';
+            if (data.agent) {
+                const a = data.agent;
+                html += `<div class="agent-report"><div class="factor-title">Agent verdict: ${escapeHtml(a.verdict.replace('_', ' '))} (${Math.round(a.ai_probability * 100)}% AI)</div>
+                    <p style="margin:0.4rem 0 0.6rem;">${escapeHtml(a.summary)}</p>`;
+                if (a.ai_evidence.length) {
+                    html += '<div class="factor-title">Signs of AI generation</div><ul>' + a.ai_evidence.map(e => `<li>${escapeHtml(e)}</li>`).join('') + '</ul>';
+                }
+                if (a.authentic_evidence.length) {
+                    html += '<div class="factor-title">Signs of real capture</div><ul>' + a.authentic_evidence.map(e => `<li>${escapeHtml(e)}</li>`).join('') + '</ul>';
+                }
+                if (a.steps && a.steps.length) {
+                    html += '<details><summary>What the agent inspected (' + a.steps.length + (a.steps.length === 1 ? ' step' : ' steps') + ')</summary><ul class="agent-steps">' +
+                        a.steps.map(st => `<li>${escapeHtml(st.tool)} ${escapeHtml(JSON.stringify(st.input))}</li>`).join('') + '</ul></details>';
+                }
+                html += '</div>';
+            }
+            if (data.agent_error) {
+                html += `<div class="notice">${escapeHtml(data.agent_error)}</div>`;
+            }
             const scorePercent = Math.round((Number(data.score || 0) * 100));
             html += `<div class="result-summary">
                 <div class="result-stat"><span class="result-stat-label">AI score</span><span class="result-stat-value">${scorePercent}%</span></div>
@@ -890,7 +1023,20 @@
             }
             html += `<p class="disclaimer">${escapeHtml(data.analysis_method || 'Heuristic analysis')} — not proof of origin. Always cross-check sources for important media.</p>`;
             html += `<details class="raw-output"><summary>Show raw result</summary><pre>${escapeHtml(JSON.stringify(data, null, 2))}</pre></details>`;
+            if (scanId) {
+                html += `<div class="result-actions">
+                    <button class="link-btn" type="button" id="share-result-btn">Copy share link</button>
+                    <button class="link-btn" type="button" onclick="window.print()">Save as PDF</button>
+                </div>`;
+            }
             detailsEl.innerHTML = html;
+            if (scanId) {
+                document.getElementById('share-result-btn').onclick = async (ev) => {
+                    const link = `${window.location.origin}/r/${scanId}`;
+                    try { await navigator.clipboard.writeText(link); ev.target.innerText = 'Link copied!'; }
+                    catch (e) { prompt('Copy this link:', link); }
+                };
+            }
         }
 
         function escapeHtml(s) {
@@ -899,34 +1045,237 @@
             }[c]));
         }
 
-        // Pricing / checkout
+        // ---------- Account, quotas & billing ----------
+        const deepToggle = document.getElementById('deep-toggle');
+        const billingStatus = document.getElementById('billing-status');
+        let account = null;
+        let authMode = 'signup';
+        let pendingPlan = null;
+
+        async function api(path, options = {}) {
+            const response = await fetch(path, {
+                credentials: 'same-origin',
+                headers: options.body && !(options.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {},
+                ...options,
+            });
+            return response.json();
+        }
+
+        function renderAccount(acc) {
+            if (!acc) return;
+            account = acc;
+            document.getElementById('account-label').innerText = acc.logged_in ? acc.email : 'Guest';
+            document.getElementById('plan-pill').innerText = acc.plan_name;
+            const u = acc.usage, l = acc.limits;
+            document.getElementById('usage-label').innerText =
+                `This month: ${u.scans}/${l.scans} scans · ${u.deep}/${l.deep} deep AI scans`;
+            const actions = document.getElementById('account-actions');
+            actions.innerHTML = '';
+            const addBtn = (label, fn) => {
+                const b = document.createElement('button');
+                b.className = 'link-btn'; b.type = 'button'; b.innerText = label; b.onclick = fn;
+                actions.appendChild(b);
+            };
+            if (acc.logged_in) {
+                if (acc.has_billing_account) addBtn('Manage billing', openPortal);
+                addBtn('Log out', async () => { await api('/api/auth/logout', { method: 'POST' }); loadAccount(); });
+            } else {
+                addBtn('Log in', () => openAuth('login'));
+                addBtn('Sign up free', () => openAuth('signup'));
+            }
+            document.getElementById('pricing').style.display = acc.free_mode ? 'none' : 'block';
+            document.getElementById('beta-banner').style.display = acc.free_mode && !acc.logged_in ? 'block' : 'none';
+            const note = document.getElementById('deep-note');
+            if (!acc.agent_available) {
+                deepToggle.checked = false; deepToggle.disabled = true;
+                note.innerText = 'Deep AI scan is not enabled on this server yet.';
+            } else if (l.deep === 0) {
+                deepToggle.checked = false; deepToggle.disabled = true;
+                note.innerHTML = 'Create a free account to get 3 deep AI scans per month.';
+            } else {
+                deepToggle.disabled = false;
+                note.innerText = `Slower (about 30–90 seconds). ${Math.max(l.deep - u.deep, 0)} deep scans left this month.`;
+            }
+            document.querySelectorAll('.plan-btn').forEach(btn => {
+                const plan = btn.dataset.plan;
+                if (plan === acc.plan) { btn.innerText = 'Current plan'; btn.disabled = true; }
+                else { btn.disabled = false; btn.innerText = plan === 'free' ? 'Use free' : 'Upgrade'; }
+            });
+        }
+
+        const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+        // Poll a background scan, showing each step live. Resolves to a normal API result.
+        async function pollJob(queued) {
+            if (queued.account) renderAccount(queued.account);
+            let failures = 0;
+            while (true) {
+                await sleep(1200);
+                let r;
+                try {
+                    r = await api('/api/jobs/' + encodeURIComponent(queued.job_id));
+                    failures = 0;
+                } catch (e) {
+                    if (++failures > 5) return { status: 'error', message: 'Lost connection while scanning. Please try again.' };
+                    continue;
+                }
+                if (r.status !== 'success') return r;
+                const job = r.job;
+                const steps = job.steps.map(st => st.text);
+                status.style.color = 'var(--text-main)';
+                status.innerHTML = `Scanning… <span style="color:var(--text-muted)">${Math.round(job.elapsed)}s</span>` +
+                    '<ul class="progress-steps">' + steps.map((t, i) =>
+                        `<li class="${i === steps.length - 1 && job.status !== 'done' ? 'current' : ''}">${escapeHtml(t)}</li>`).join('') + '</ul>';
+                if (job.status === 'done') return { status: 'success', data: job.result.data, scan_id: job.result.scan_id };
+                if (job.status === 'error') return { status: 'error', message: job.error };
+            }
+        }
+
+        async function loadHistory() {
+            const section = document.getElementById('history-section');
+            if (!account || !account.logged_in) { section.style.display = 'none'; return; }
+            try {
+                const r = await api('/api/scans');
+                const list = document.getElementById('history-list');
+                if (r.status !== 'success' || !r.scans.length) { section.style.display = 'none'; return; }
+                list.innerHTML = r.scans.map(sc => `<li>
+                    <a href="/r/${encodeURIComponent(sc.id)}" title="${escapeHtml(sc.filename)}">${escapeHtml(sc.filename || 'Video')}</a>
+                    <span style="display:flex;gap:0.4rem;align-items:center;">
+                        ${sc.deep ? '<span class="tag" style="background:rgba(99,102,241,0.15);color:#c7d2fe;">deep</span>' : ''}
+                        <span class="tag ${sc.is_ai ? 'tag-ai' : 'tag-real'}">${sc.is_ai ? 'AI' : 'Authentic'} · ${Math.round(sc.score * 100)}%</span>
+                        <span style="color:var(--text-muted);font-size:0.78rem;">${new Date(sc.created_at).toLocaleDateString()}</span>
+                        <button class="link-btn" type="button" data-delete="${escapeHtml(sc.id)}" title="Delete" style="padding:0.1rem 0.5rem;">×</button>
+                    </span></li>`).join('');
+                list.querySelectorAll('[data-delete]').forEach(btn => btn.onclick = async () => {
+                    if (!confirm('Delete this result? Its share link will stop working.')) return;
+                    await api('/api/scans/' + encodeURIComponent(btn.dataset.delete), { method: 'DELETE' });
+                    loadHistory();
+                });
+                section.style.display = 'block';
+            } catch (e) {}
+        }
+
+        // Opened via a share link (/r/<id>): show that saved result.
+        async function loadSharedResult() {
+            const m = window.location.pathname.match(/^\/r\/([A-Za-z0-9_-]+)$/);
+            if (!m) return;
+            try {
+                const r = await api('/api/scans/' + m[1]);
+                if (r.status === 'success') {
+                    results.style.display = 'block';
+                    renderDetectionResult(r.scan.data, r.scan.id);
+                    results.scrollIntoView({ behavior: 'smooth' });
+                }
+            } catch (e) {}
+        }
+
+        async function loadAccount() {
+            try { const r = await api('/api/me'); renderAccount(r.account); loadHistory(); } catch (e) {}
+        }
+
+        function handleApiResult(result) {
+            if (result.account) renderAccount(result.account);
+            if (result.status === 'success') {
+                status.innerText = '';
+                results.style.display = 'block';
+                renderDetectionResult(result.data, result.scan_id);
+                loadAccount();  // refreshes usage and the history list
+                return;
+            }
+            status.style.color = 'var(--danger)';
+            status.innerHTML = 'Error: ' + escapeHtml(result.message || 'Something went wrong.');
+            if (result.code === 'quota_exceeded' || result.code === 'upgrade_required') {
+                if (account && account.logged_in && account.free_mode) return;  // nothing to upgrade to yet
+                const action = account && account.logged_in ? 'See plans' : 'Create free account';
+                status.innerHTML += ` <span class="status-action" id="status-action">${action}</span>`;
+                document.getElementById('status-action').onclick = () => {
+                    if (account && account.logged_in && !account.free_mode) document.getElementById('pricing').scrollIntoView({ behavior: 'smooth' });
+                    else openAuth('signup');
+                };
+            }
+        }
+
+        // Auth modal
+        const authModal = document.getElementById('auth-modal');
+        function openAuth(mode) {
+            authMode = mode;
+            document.getElementById('auth-title').innerText = mode === 'signup' ? 'Create your free account' : 'Log in';
+            document.getElementById('auth-submit').innerText = mode === 'signup' ? 'Sign up' : 'Log in';
+            document.getElementById('auth-password').autocomplete = mode === 'signup' ? 'new-password' : 'current-password';
+            document.getElementById('auth-switch').innerHTML = mode === 'signup'
+                ? 'Already have an account? <a id="auth-toggle">Log in</a>'
+                : 'New here? <a id="auth-toggle">Create a free account</a>';
+            document.getElementById('auth-toggle').onclick = () => openAuth(mode === 'signup' ? 'login' : 'signup');
+            document.getElementById('auth-error').innerText = '';
+            authModal.style.display = 'flex';
+            document.getElementById('auth-email').focus();
+        }
+        document.getElementById('auth-close').onclick = () => { authModal.style.display = 'none'; pendingPlan = null; };
+        document.getElementById('auth-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const submit = document.getElementById('auth-submit');
+            submit.disabled = true;
+            try {
+                const r = await api(`/api/auth/${authMode}`, {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        email: document.getElementById('auth-email').value,
+                        password: document.getElementById('auth-password').value,
+                    }),
+                });
+                if (r.status !== 'success') {
+                    document.getElementById('auth-error').innerText = r.message || 'Could not sign in.';
+                    return;
+                }
+                authModal.style.display = 'none';
+                renderAccount(r.account);
+                if (pendingPlan) { const p = pendingPlan; pendingPlan = null; startCheckout(p); }
+            } catch (err) {
+                document.getElementById('auth-error').innerText = 'Connection error. Please try again.';
+            } finally {
+                submit.disabled = false;
+            }
+        });
+
+        async function startCheckout(plan) {
+            billingStatus.innerHTML = 'Opening secure checkout…';
+            try {
+                const r = await api('/api/create-checkout', { method: 'POST', body: JSON.stringify({ plan }) });
+                if (r.status === 'success' && r.url) { window.location.href = r.url; return; }
+                if (r.code === 'login_required') { pendingPlan = plan; openAuth('signup'); billingStatus.innerText = 'Create an account (or log in) to continue to checkout.'; return; }
+                billingStatus.innerHTML = `<span style="color:var(--text-muted)">${escapeHtml(r.message || 'Checkout is not available yet.')}</span>`;
+            } catch (err) {
+                billingStatus.innerHTML = '<span style="color:var(--danger)">Could not start checkout. Please try again.</span>';
+            }
+        }
+
+        async function openPortal() {
+            const r = await api('/api/billing-portal', { method: 'POST' });
+            if (r.status === 'success' && r.url) window.location.href = r.url;
+            else alert(r.message || 'Billing is not available right now.');
+        }
+
         document.querySelectorAll('.plan-btn').forEach(button => {
-            button.addEventListener('click', async () => {
+            button.addEventListener('click', () => {
                 const plan = button.dataset.plan;
-                const billingStatus = document.getElementById('billing-status');
                 if (plan === 'free') {
-                    billingStatus.innerHTML = '<span style="color:var(--success)">✓ Free analysis is ready to use above.</span>';
+                    if (account && !account.logged_in) { openAuth('signup'); return; }
                     document.querySelector('.main-card').scrollIntoView({ behavior: 'smooth' });
                     return;
                 }
-                button.disabled = true;
-                button.innerText = 'Opening checkout…';
-                try {
-                    const response = await fetch('/api/create-checkout', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ plan })
-                    });
-                    const result = await response.json();
-                    billingStatus.innerHTML = `<span style="color:var(--text-muted)">${escapeHtml(result.message || 'Checkout is not available yet.')}</span>`;
-                } catch (err) {
-                    billingStatus.innerHTML = '<span style="color:var(--danger)">Could not start checkout. Please try again.</span>';
-                } finally {
-                    button.disabled = false;
-                    button.innerText = 'Upgrade';
-                }
+                startCheckout(plan);
             });
         });
+
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('checkout') === 'success') {
+            billingStatus.innerHTML = '<span style="color:var(--success)">✓ Thanks for subscribing! Your plan updates within a few seconds.</span>';
+            setTimeout(loadAccount, 3000);
+        } else if (params.get('checkout') === 'cancelled') {
+            billingStatus.innerText = 'Checkout cancelled — you have not been charged.';
+        }
+        loadAccount();
+        loadSharedResult();
 
         // Benchmark status
         async function loadBenchmarkStatus() {
@@ -1050,7 +1399,7 @@
                 return;
             }
 
-            status.innerText = 'Analyzing YouTube metadata...';
+            status.innerText = deepToggle.checked ? 'Downloading and running the deep AI scan…' : 'Analyzing YouTube video...';
             status.style.color = 'var(--text-main)';
             results.style.display = 'none';
             urlSpinner.style.display = 'block';
@@ -1061,22 +1410,16 @@
                 const response = await fetch('/api/analyze-url', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ url })
+                    body: JSON.stringify({ url, deep: deepToggle.checked })
                 });
-                const result = await response.json();
+                let result = await response.json();
+                if (result.status === 'queued') result = await pollJob(result);
 
                 urlSpinner.style.display = 'none';
                 urlBox.style.display = 'flex';
                 urlText.style.display = 'block';
 
-                if (result.status === 'success') {
-                    status.innerText = '';
-                    results.style.display = 'block';
-                    renderDetectionResult(result.data);
-                } else {
-                    status.innerText = 'Error: ' + result.message;
-                    status.style.color = 'var(--danger)';
-                }
+                handleApiResult(result);
             } catch (err) {
                 urlSpinner.style.display = 'none';
                 urlBox.style.display = 'flex';
