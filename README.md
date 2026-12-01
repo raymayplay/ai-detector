@@ -1,3 +1,13 @@
+---
+title: AI Video Detector
+emoji: 🎬
+colorFrom: indigo
+colorTo: purple
+sdk: docker
+app_port: 10000
+pinned: false
+---
+
 # AI Video Detector
 
 Flask web app that checks whether a video (upload or YouTube link) is AI-generated.
@@ -15,12 +25,22 @@ Flask web app that checks whether a video (upload or YouTube link) is AI-generat
    strips for morphing or flicker, reads metadata, then submits a calibrated verdict with evidence.
    Hard provenance evidence (C2PA / AI encoder tag) still overrides the agent.
 
+## Features
+
+- Upload a video or paste a YouTube link; quick scan or deep AI scan
+- Live progress while scanning (each step the agent takes is shown)
+- Every result is saved with a share link (`/r/<id>`); logged-in users get a “My scans” history and can delete results
+- “Save as PDF” prints a clean report
+- Accounts, monthly limits, optional Stripe subscriptions
+- Privacy page, search-engine and link-preview tags, `robots.txt`, `sitemap.xml`
+
 ## Files
 
 - `app.py` – routes: analysis, auth, billing, feedback, benchmark
 - `detect_ai_video.py` – quick scan (metadata, C2PA, filename, frame heuristics)
 - `frame_analyzer.py` – frame extraction and statistics
 - `agent_detector.py` – Claude tool-using agent
+- `jobs.py` – background scans with live progress (needs a single server process, as in the Dockerfile)
 - `accounts.py` – SQLite users, plans, monthly quotas
 - `billing.py` – Stripe Checkout, customer portal, webhooks
 - `benchmark.py` – accuracy measurement on a labeled dataset (see `BENCHMARKING.md`)
@@ -77,6 +97,28 @@ The repo includes a `Dockerfile` (with ffmpeg) and a `render.yaml` blueprint.
 5. For subscriptions, use that address in the Stripe webhook URL: `https://YOUR-APP.onrender.com/api/stripe/webhook`.
 
 Every push to `main` redeploys automatically.
+
+### Free mode
+
+Until the `STRIPE_*` variables are set, the site runs as a **free beta**: the pricing section is hidden
+and everyone gets the Guest / Free account limits (those limits keep your Claude API bill under control).
+Add the Stripe keys later and pricing appears automatically.
+
+### Connecting your own domain (later)
+
+1. Buy a domain anywhere (Namecheap, Cloudflare, Porkbun, …).
+2. In Render: your service → **Settings** → **Custom Domains** → **Add**, enter e.g. `www.yourdomain.com`
+   (and `yourdomain.com`).
+3. Render shows the DNS records to create; add them at your domain registrar. HTTPS is set up automatically.
+4. In Render → **Environment**, set `PUBLIC_BASE_URL=https://www.yourdomain.com` (used for share links,
+   Stripe return pages, the sitemap and search previews).
+5. If you use Stripe, change the webhook URL to `https://www.yourdomain.com/api/stripe/webhook`.
+
+### Backup option: Hugging Face Spaces
+
+The block at the top of this README configures a Hugging Face **Docker Space** (more memory/CPU than
+Render's free plan). Create a Space with the Docker SDK, push this repository to it, and add the same
+variables under **Settings → Variables and secrets** (`SECRET_KEY`, `DATABASE_URL`, …).
 
 Free-plan limits to know about:
 - The site sleeps after 15 minutes without visitors; the next visit takes about a minute to wake it.

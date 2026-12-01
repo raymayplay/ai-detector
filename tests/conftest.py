@@ -69,7 +69,7 @@ def app_client(tmp_path, monkeypatch):
         accounts.set_database_url(pg_url)
         accounts.get_user(0)  # creates the schema
         with psycopg.connect(pg_url) as conn:
-            conn.execute("TRUNCATE users, usage, processed_events RESTART IDENTITY")
+            conn.execute("TRUNCATE users, usage, processed_events, scans RESTART IDENTITY")
     else:
         accounts.set_db_path(str(tmp_path / "test.db"))
     monkeypatch.setattr(app_module, "FEEDBACK_LOG", str(tmp_path / "feedback.log"))

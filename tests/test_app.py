@@ -9,12 +9,23 @@ import pytest
 
 import accounts
 import app as app_module
+import jobs
+from jobs import UserFacingError
 
 
 def upload(client, path, name="clip.mp4", deep=False):
     with open(path, "rb") as fh:
         data = {"video": (io.BytesIO(fh.read()), name), "deep": "1" if deep else "0"}
     return client.post("/api/analyze", data=data, content_type="multipart/form-data")
+
+
+def finish(resp):
+    """Wait for a queued scan and return the finished job."""
+    body = resp.get_json()
+    assert resp.status_code == 202, body
+    job = jobs.wait(body["job_id"])
+    assert job is not None
+    return job
 
 
 def signup(client, email="a@example.com", password="password123"):
@@ -29,10 +40,12 @@ def test_index_and_health(app_client):
 def test_upload_analysis_and_cleanup(app_client, videos):
     before = set(os.listdir(app_module.UPLOAD_FOLDER))
     r = upload(app_client, videos["ai_tagged"], "clip.mp4")
-    body = r.get_json()
-    assert r.status_code == 200, body
-    assert body["data"]["is_ai"] is True
-    assert body["account"]["usage"]["scans"] == 1
+    assert r.get_json()["account"]["usage"]["scans"] == 1
+    job = finish(r)
+    assert job["status"] == "done", job
+    assert job["result"]["data"]["is_ai"] is True
+    assert job["result"]["scan_id"]
+    assert any("metadata" in st["text"].lower() for st in job["steps"])
     assert set(os.listdir(app_module.UPLOAD_FOLDER)) == before, "uploads must be deleted"
 
 
@@ -44,7 +57,7 @@ def test_rejects_bad_extension(app_client):
 
 def test_guest_quota(app_client, videos):
     for _ in range(accounts.PLANS["anonymous"]["scans"]):
-        assert upload(app_client, videos["short"]).status_code == 200
+        assert finish(upload(app_client, videos["short"]))["status"] == "done"
     r = upload(app_client, videos["short"])
     assert r.status_code == 402 and r.get_json()["code"] == "quota_exceeded"
 
@@ -53,7 +66,8 @@ def test_failed_analysis_refunds_quota(app_client, videos, monkeypatch):
     def boom(*a, **k):
         raise ValueError("broken")
     monkeypatch.setattr(app_module, "analyze_video_characteristics", boom)
-    assert upload(app_client, videos["short"]).status_code == 500
+    job = finish(upload(app_client, videos["short"]))
+    assert job["status"] == "error" and "valid video" in job["error"]
     assert app_client.get("/api/me").get_json()["account"]["usage"]["scans"] == 0
 
 
@@ -66,17 +80,17 @@ def test_deep_scan_requires_configuration_and_account(app_client, videos, monkey
 
 def test_deep_scan_with_agent(app_client, videos, monkeypatch):
     monkeypatch.setattr(app_module, "agent_available", lambda: True)
-    monkeypatch.setattr(app_module, "run_agent", lambda path, heuristic=None, context=None: {
+    monkeypatch.setattr(app_module, "run_agent", lambda path, heuristic=None, context=None, on_step=None: on_step("Looking at frames") or {
         "verdict": "ai_generated", "ai_probability": 0.88, "confidence": "High",
         "ai_evidence": ["warping hands"], "authentic_evidence": [], "summary": "AI.",
         "steps": [{"tool": "view_frames", "input": {}}], "model": "claude-opus-5-5"})
     signup(app_client)
-    r = upload(app_client, videos["camera"], deep=True)
-    body = r.get_json()
-    assert r.status_code == 200, body
-    assert body["data"]["agent"]["verdict"] == "ai_generated"
-    assert body["data"]["is_ai"] is True and body["data"]["score"] == pytest.approx(0.88)
-    assert body["account"]["usage"] == {"scans": 1, "deep": 1}
+    job = finish(upload(app_client, videos["camera"], deep=True))
+    data = job["result"]["data"]
+    assert data["agent"]["verdict"] == "ai_generated"
+    assert data["is_ai"] is True and data["score"] == pytest.approx(0.88)
+    assert "Looking at frames" in [st["text"] for st in job["steps"]]
+    assert app_client.get("/api/me").get_json()["account"]["usage"] == {"scans": 1, "deep": 1}
 
 
 def test_agent_failure_falls_back_and_refunds_deep(app_client, videos, monkeypatch):
@@ -86,9 +100,9 @@ def test_agent_failure_falls_back_and_refunds_deep(app_client, videos, monkeypat
         raise RuntimeError("api down")
     monkeypatch.setattr(app_module, "run_agent", fail)
     signup(app_client)
-    body = upload(app_client, videos["short"], deep=True).get_json()
-    assert body["status"] == "success" and "agent_error" in body["data"]
-    assert body["account"]["usage"] == {"scans": 1, "deep": 0}
+    job = finish(upload(app_client, videos["short"], deep=True))
+    assert job["status"] == "done" and "agent_error" in job["result"]["data"]
+    assert app_client.get("/api/me").get_json()["account"]["usage"] == {"scans": 1, "deep": 0}
 
 
 def test_auth_flow(app_client):
@@ -185,3 +199,69 @@ def test_feedback_is_saved(app_client):
     assert app_client.post("/api/feedback", json={"message": ""}).status_code == 400
     r = app_client.post("/api/feedback", json={"message": "<b>hi</b>", "rating": "5"})
     assert r.status_code == 200
+
+
+def test_results_are_saved_shared_and_deletable(app_client, videos):
+    signup(app_client)
+    scan_id = finish(upload(app_client, videos["ai_tagged"], "promo.mp4"))["result"]["scan_id"]
+
+    history = app_client.get("/api/scans").get_json()["scans"]
+    assert [h["id"] for h in history] == [scan_id] and history[0]["filename"] == "promo.mp4"
+
+    page = app_client.get(f"/r/{scan_id}")
+    assert page.status_code == 200 and b"Likely AI-generated: promo.mp4" in page.data
+    assert app_client.get("/r/doesnotexist").status_code == 404
+
+    # Anyone with the link can view; only the owner can delete.
+    other = app_client.application.test_client()
+    assert other.get(f"/api/scans/{scan_id}").get_json()["scan"]["data"]["filename"] == "promo.mp4"
+    other.post("/api/auth/signup", json={"email": "b@example.com", "password": "password123"})
+    assert other.delete(f"/api/scans/{scan_id}").status_code == 404
+    assert app_client.delete(f"/api/scans/{scan_id}").status_code == 200
+    assert app_client.get(f"/api/scans/{scan_id}").status_code == 404
+
+
+def test_guest_scans_are_not_in_anyones_history(app_client, videos):
+    finish(upload(app_client, videos["short"]))
+    assert app_client.get("/api/scans").status_code == 401
+    signup(app_client)
+    assert app_client.get("/api/scans").get_json()["scans"] == []
+
+
+def test_unknown_job(app_client):
+    assert app_client.get("/api/jobs/nope").status_code == 404
+
+
+def test_youtube_job_error_is_shown_and_refunded(app_client, monkeypatch):
+    def blocked(url):
+        raise UserFacingError("YouTube is blocking requests from this server right now.")
+    monkeypatch.setattr(app_module, "_fetch_info", blocked)
+    job = finish(app_client.post("/api/analyze-url", json={"url": "https://youtu.be/abc"}))
+    assert job["status"] == "error" and "blocking" in job["error"]
+    assert app_client.get("/api/me").get_json()["account"]["usage"]["scans"] == 0
+
+
+def test_youtube_job_success(app_client, monkeypatch, videos, tmp_path):
+    import shutil as _sh
+    monkeypatch.setattr(app_module, "_fetch_info", lambda url: {
+        "title": "Dragon city | AI generated with Sora", "tags": ["sora"], "duration": 20})
+
+    def fake_download(url, tmpdir):
+        dest = os.path.join(tmpdir, "video.mp4")
+        _sh.copy(videos["short"], dest)
+        return dest
+    monkeypatch.setattr(app_module, "download_for_analysis", fake_download)
+    job = finish(app_client.post("/api/analyze-url", json={"url": "https://www.youtube.com/watch?v=abc"}))
+    assert job["status"] == "done", job
+    data = job["result"]["data"]
+    assert data["filename"].startswith("Dragon city") and data["is_ai"] is True
+    assert "frame" in data["analysis_method"]
+
+
+def test_free_mode_and_site_pages(app_client):
+    assert app_client.get("/api/me").get_json()["account"]["free_mode"] is True
+    home = app_client.get("/")
+    assert b'name="description"' in home.data and b"og:title" in home.data
+    assert app_client.get("/privacy").status_code == 200
+    assert b"Disallow: /api/" in app_client.get("/robots.txt").data
+    assert b"<urlset" in app_client.get("/sitemap.xml").data

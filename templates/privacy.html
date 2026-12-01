@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Privacy | AI Video Detector</title>
+    <meta name="description" content="How AI Video Detector handles your videos and account data.">
+    <link rel="canonical" href="{{ base_url }}/privacy">
+    <style>
+        body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; background: #0f172a; color: #e2e8f0;
+               margin: 0; line-height: 1.7; }
+        main { max-width: 680px; margin: 3rem auto; padding: 0 1.25rem; }
+        h1 { color: #f8fafc; } h2 { color: #c7d2fe; font-size: 1.1rem; margin-top: 2rem; }
+        a { color: #a5b4fc; } .muted { color: #94a3b8; }
+    </style>
+</head>
+<body>
+<main>
+    <p><a href="/">← Back to AI Video Detector</a></p>
+    <h1>Privacy</h1>
+    <p class="muted">This page describes what the service actually does with your data.</p>
+
+    <h2>Videos you upload</h2>
+    <p>Uploaded videos are analyzed and then deleted from the server immediately. For YouTube links,
+       a temporary copy of up to the first 3 minutes is downloaded for analysis and deleted afterwards.</p>
+
+    <h2>Deep AI scan</h2>
+    <p>If you turn on the deep AI scan, still frames and crops from your video, plus its technical metadata,
+       are sent to Anthropic's Claude API so the AI agent can inspect them.</p>
+
+    <h2>Results</h2>
+    <p>Each result (verdict, score, evidence and the file name or video title) is saved so you can see it in
+       “My scans” and share it. A result can be opened by anyone who has its link; links are random and not listed
+       anywhere. Logged-in users can delete their results.</p>
+
+    <h2>Accounts and payments</h2>
+    <p>For accounts we store your email address, a hashed password (never the password itself), your plan and
+       monthly usage counts. Payments are handled by Stripe; we never see or store card details.</p>
+
+    <h2>Guests</h2>
+    <p>Without an account, your IP address is used only to count free scans per month.</p>
+
+    <h2>Feedback</h2>
+    <p>Feedback you send (and the name/email you choose to include) is stored and emailed to the site owner.</p>
+
+    <h2>Contact</h2>
+    <p>Use the feedback form on the home page to ask questions or request deletion of your account.</p>
+</main>
+</body>
+</html>

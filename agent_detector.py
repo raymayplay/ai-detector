@@ -269,6 +269,23 @@ class VideoToolbox:
         raise ValueError(f"Unknown tool: {name}")
 
 
+def describe_step(name: str, args: dict) -> str:
+    """Plain-English description of an agent tool call, for live progress."""
+    try:
+        if name == "view_frames":
+            ts = ", ".join(f"{float(t):.1f}s" for t in (args.get("timestamps") or [])[:6])
+            return f"Looking at frames at {ts}"
+        if name == "zoom_region":
+            return f"Zooming in on a detail at {float(args.get('timestamp', 0)):.1f}s"
+        if name == "frame_strip":
+            return f"Checking motion frame-by-frame from {float(args.get('start', 0)):.1f}s"
+        if name == "get_metadata":
+            return "Reading the file's technical metadata"
+    except (TypeError, ValueError):
+        pass
+    return f"Running {name}"
+
+
 def _initial_prompt(heuristic: dict, duration: float, context: Optional[str]) -> list:
     report = {
         "heuristic_score": heuristic.get("ai_score"),
@@ -314,7 +331,7 @@ def run_agent(
     heuristic: Optional[dict] = None,
     context: Optional[str] = None,
     client: Any = None,
-    on_step: Optional[Callable[[str], None]] = None,
+    on_step: Optional[Callable[[str], None]] = None,  # receives a plain-English progress line
 ) -> dict:
     """Run the forensic agent on a local video. Returns a dict with the verdict and a trace."""
     if client is None:
@@ -372,7 +389,7 @@ def run_agent(
             step = {"tool": block.name, "input": args}
             trace.append(step)
             if on_step:
-                on_step(f"{block.name} {json.dumps(args)}")
+                on_step(describe_step(block.name, args))
             try:
                 out = tools.run(block.name, args)
                 results.append({"type": "tool_result", "tool_use_id": block.id, "content": out})

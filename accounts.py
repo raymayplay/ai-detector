@@ -10,7 +10,9 @@ and subscriptions only persist there when DATABASE_URL points at Postgres.
 
 from __future__ import annotations
 
+import json
 import os
+import secrets
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -64,6 +66,18 @@ CREATE TABLE IF NOT EXISTS processed_events (
     id TEXT PRIMARY KEY,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS scans (
+    id TEXT PRIMARY KEY,
+    user_id BIGINT,
+    created_at TEXT NOT NULL,
+    filename TEXT,
+    source TEXT,
+    is_ai INTEGER NOT NULL,
+    score REAL NOT NULL,
+    deep INTEGER NOT NULL DEFAULT 0,
+    result_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS scans_user_created ON scans (user_id, created_at);
 """
 
 
@@ -287,3 +301,42 @@ def refund(subject: str, kind: str) -> None:
                WHERE subject = ? AND period = ? AND kind = ?""",
             (subject, current_period(), kind),
         )
+
+
+# ---------------------------------------------------------------- saved scans
+def save_scan(user_id: Optional[int], data: dict, source: str) -> str:
+    """Store a finished result. Returns an unguessable id used in share links."""
+    scan_id = secrets.token_urlsafe(9)
+    with _db() as conn:
+        conn.execute(
+            """INSERT INTO scans (id, user_id, created_at, filename, source, is_ai, score, deep, result_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (scan_id, user_id, _now(), str(data.get("filename") or "")[:300], source,
+             1 if data.get("is_ai") else 0, float(data.get("score") or 0),
+             1 if data.get("agent") else 0, json.dumps(data)),
+        )
+    return scan_id
+
+
+def get_scan(scan_id: str) -> Optional[dict]:
+    with _db() as conn:
+        row = conn.one("SELECT * FROM scans WHERE id = ?", (scan_id,))
+    if not row:
+        return None
+    return {"id": row["id"], "created_at": row["created_at"], "source": row["source"],
+            "data": json.loads(row["result_json"])}
+
+
+def list_scans(user_id: int, limit: int = 50) -> list:
+    with _db() as conn:
+        return conn.all(
+            """SELECT id, created_at, filename, source, is_ai, score, deep FROM scans
+               WHERE user_id = ? ORDER BY created_at DESC LIMIT ?""",
+            (user_id, limit),
+        )
+
+
+def delete_scan(user_id: int, scan_id: str) -> bool:
+    with _db() as conn:
+        row = conn.one("DELETE FROM scans WHERE id = ? AND user_id = ? RETURNING id", (scan_id, user_id))
+    return row is not None

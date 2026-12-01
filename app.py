@@ -11,11 +11,13 @@ from datetime import datetime, timezone
 from functools import wraps
 from urllib.parse import urlparse
 
-from flask import Flask, jsonify, render_template, request, session
+from flask import Flask, Response, abort, jsonify, render_template, request, session
 from werkzeug.utils import secure_filename
 
 import accounts
 import billing
+import jobs
+from jobs import UserFacingError
 from agent_detector import agent_available, combine_results, run_agent
 from detect_ai_video import analyze_video_characteristics, classify_score
 
@@ -101,6 +103,8 @@ def account_payload(user):
         'limits': {'scans': limits['scans'], 'deep': limits['deep']},
         'agent_available': agent_available(),
         'billing_configured': billing.configured(),
+        # Until Stripe is connected the site runs as a free beta (no pricing shown).
+        'free_mode': not billing.configured(),
     }
 
 
@@ -191,9 +195,9 @@ def build_response(heuristic: dict, filename: str, size_mb=None, method='metadat
     return data
 
 
-def maybe_run_agent(path, heuristic, context=None):
+def maybe_run_agent(path, heuristic, context=None, on_step=None):
     try:
-        return run_agent(path, heuristic=heuristic, context=context), None
+        return run_agent(path, heuristic=heuristic, context=context, on_step=on_step), None
     except Exception as e:
         print(f"[WARN] Agent analysis failed: {e}")
         traceback.print_exc()
@@ -204,7 +208,40 @@ def maybe_run_agent(path, heuristic, context=None):
 @app.route('/')
 def index():
     """Serve the main page"""
-    return render_template('index.html')
+    return render_template('index.html', share=None, base_url=base_url())
+
+
+@app.route('/r/<scan_id>')
+def shared_result(scan_id):
+    """Shareable result page: same app, opened on a saved result."""
+    scan = accounts.get_scan(scan_id)
+    if not scan:
+        abort(404)
+    data = scan['data']
+    verdict = 'Likely AI-generated' if data.get('is_ai') else 'Likely authentic'
+    share = {'id': scan_id, 'title': f"{verdict}: {data.get('filename') or 'video'}",
+             'description': f"AI score {round(float(data.get('score') or 0) * 100)}% "
+                            f"({data.get('confidence', 'Low')} confidence) — checked with AI Video Detector."}
+    return render_template('index.html', share=share, base_url=base_url())
+
+
+@app.route('/privacy')
+def privacy():
+    return render_template('privacy.html', base_url=base_url())
+
+
+@app.route('/robots.txt')
+def robots():
+    return Response(f"User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /r/\nSitemap: {base_url()}/sitemap.xml\n",
+                    mimetype='text/plain')
+
+
+@app.route('/sitemap.xml')
+def sitemap():
+    urls = ''.join(f"<url><loc>{base_url()}{p}</loc></url>" for p in ('/', '/privacy'))
+    return Response('<?xml version="1.0" encoding="UTF-8"?>'
+                    f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>',
+                    mimetype='application/xml')
 
 
 @app.route('/health')
@@ -282,26 +319,68 @@ def analyze_video():
     filepath = os.path.join(app.config['UPLOAD_FOLDER'], f"{int(time.time())}_{secrets.token_hex(4)}_{safe_name}")
     try:
         file.save(filepath)
-        heuristic = analyze_video_characteristics(filepath, original_filename=original_name)
-        agent, agent_error = (None, None)
-        if deep:
-            agent, agent_error = maybe_run_agent(filepath, heuristic)
-            if agent is None:
-                accounts.refund(subject, 'deep')
-        data = build_response(heuristic, original_name, size_mb=heuristic['size_mb'],
-                              agent=agent, agent_error=agent_error)
-        return jsonify({'status': 'success', 'data': data, 'account': account_payload(user)}), 200
-    except Exception as e:
+    except Exception:
         refund_all(subject, used)
-        print(f"[ERROR] Analysis failed: {e}")
-        traceback.print_exc()
-        return jsonify({'status': 'error', 'message': 'Could not analyze this video. Is it a valid video file?'}), 500
-    finally:
-        # Never keep user uploads on disk.
+        _remove(filepath)
+        raise
+    user_id = user['id'] if user else None
+
+    def work(job):
         try:
-            os.remove(filepath)
-        except OSError:
-            pass
+            job.step('Reading metadata and Content Credentials')
+            heuristic = analyze_video_characteristics(filepath, original_filename=original_name)
+            job.step('Quick scan finished')
+            agent, agent_error = (None, None)
+            if deep:
+                job.step('Starting the deep AI investigation')
+                agent, agent_error = maybe_run_agent(filepath, heuristic, on_step=job.step)
+                if agent is None:
+                    accounts.refund(subject, 'deep')
+            data = build_response(heuristic, original_name, size_mb=heuristic['size_mb'],
+                                  agent=agent, agent_error=agent_error)
+            return {'data': data, 'scan_id': accounts.save_scan(user_id, data, 'upload')}
+        finally:
+            _remove(filepath)  # never keep user uploads on disk
+
+    job_id = jobs.submit(work, on_error=lambda: refund_all(subject, used))
+    return jsonify({'status': 'queued', 'job_id': job_id, 'account': account_payload(user)}), 202
+
+
+def _remove(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+@app.route('/api/jobs/<job_id>')
+def job_status(job_id):
+    job = jobs.get(job_id)
+    if not job:
+        return jsonify({'status': 'error', 'message': 'This scan has expired. Please run it again.'}), 404
+    return jsonify({'status': 'success', 'job': job})
+
+
+@app.route('/api/scans')
+@login_required
+def my_scans(user):
+    return jsonify({'status': 'success', 'scans': accounts.list_scans(user['id'])})
+
+
+@app.route('/api/scans/<scan_id>', methods=['GET'])
+def get_scan(scan_id):
+    scan = accounts.get_scan(scan_id)
+    if not scan:
+        return jsonify({'status': 'error', 'message': 'Result not found.'}), 404
+    return jsonify({'status': 'success', 'scan': scan})
+
+
+@app.route('/api/scans/<scan_id>', methods=['DELETE'])
+@login_required
+def delete_scan(user, scan_id):
+    if not accounts.delete_scan(user['id'], scan_id):
+        return jsonify({'status': 'error', 'message': 'Result not found.'}), 404
+    return jsonify({'status': 'success'})
 
 
 STRONG_PATTERNS = [
@@ -412,34 +491,50 @@ def analyze_url():
     if err:
         return err
 
+    user_id = user['id'] if user else None
+    job_id = jobs.submit(lambda job: _analyze_url_job(job, url, deep, subject, user_id),
+                         on_error=lambda: refund_all(subject, used))
+    return jsonify({'status': 'queued', 'job_id': job_id, 'account': account_payload(user)}), 202
+
+
+def _fetch_info(url):
     try:
         with yt_dlp.YoutubeDL(_yt_opts(skip_download=True)) as ydl:
-            info = ydl.extract_info(url, download=False)
+            return ydl.extract_info(url, download=False)
     except Exception as e:
-        refund_all(subject, used)
         msg = str(e).lower()
         if 'private' in msg:
             text = 'This video is private and cannot be analyzed.'
-        elif 'age' in msg and 'restrict' in msg or 'sign in to confirm your age' in msg:
+        elif ('age' in msg and 'restrict' in msg) or 'confirm your age' in msg:
             text = 'This video is age-restricted and cannot be analyzed.'
+        elif 'not a bot' in msg or 'sign in to confirm' in msg:
+            text = ('YouTube is blocking requests from this server right now. '
+                    'Download the video and upload the file instead.')
         elif 'unavailable' in msg or 'not available' in msg:
             text = 'This video is unavailable or restricted in this region. Please try a different video.'
         else:
             text = 'Could not fetch this video. Make sure the URL is a valid YouTube link.'
-        return jsonify({'status': 'error', 'message': text}), 400
+        raise UserFacingError(text) from e
 
+
+def _analyze_url_job(job, url, deep, subject, user_id):
+    job.step('Fetching video details from YouTube')
+    info = _fetch_info(url)
     title = info.get('title') or 'Unknown Title'
     meta_score, meta_factors, meta_auth = score_youtube_metadata(info)
     tmpdir = tempfile.mkdtemp(prefix='ytvid_')
     try:
         path = None
         if (info.get('duration') or 0) <= 3600 and not info.get('is_live'):
+            job.step('Downloading the video (first 3 minutes)')
             try:
                 path = download_for_analysis(url, tmpdir)
             except Exception as de:
                 print(f"[WARN] Download for frame analysis failed: {de}")
+                job.step('Download blocked — using title, description and tags only')
 
         if path:
+            job.step('Analyzing frames')
             heuristic = analyze_video_characteristics(path, original_filename=title, run_frames=True)
             # The downloaded file's own metadata is YouTube's re-encode, so ignore the filename/
             # "no audio" signals there and rely on frames + creator metadata.
@@ -458,9 +553,10 @@ def analyze_url():
         agent, agent_error = (None, None)
         if deep:
             if path:
+                job.step('Starting the deep AI investigation')
                 context = f"YouTube title: {title}\nChannel: {info.get('channel') or info.get('uploader')}\n" \
                           f"Description: {(info.get('description') or '')[:1500]}\nTags: {', '.join(info.get('tags') or [])[:500]}"
-                agent, agent_error = maybe_run_agent(path, heuristic, context=context)
+                agent, agent_error = maybe_run_agent(path, heuristic, context=context, on_step=job.step)
             else:
                 agent_error = 'The video could not be downloaded, so the deep AI scan was skipped.'
             if agent is None:
@@ -468,12 +564,7 @@ def analyze_url():
 
         result = build_response(heuristic, title, method=method, agent=agent, agent_error=agent_error,
                                 extra_factors=meta_factors, extra_auth=meta_auth, score_override=combined_score)
-        return jsonify({'status': 'success', 'data': result, 'account': account_payload(user)})
-    except Exception as e:
-        refund_all(subject, used)
-        print(f"[ERROR] URL Analysis Exception: {e}")
-        traceback.print_exc()
-        return jsonify({'status': 'error', 'message': 'Could not analyze this video right now.'}), 500
+        return {'data': result, 'scan_id': accounts.save_scan(user_id, result, 'youtube')}
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 
