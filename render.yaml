@@ -1,0 +1,28 @@
+# Render Blueprint: in Render, choose New + > Blueprint and pick this repository.
+services:
+  - type: web
+    name: ai-video-detector
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: SECRET_KEY
+        generateValue: true
+      - key: SESSION_COOKIE_SECURE
+        value: "1"
+      # Free Postgres from neon.tech (keeps accounts and subscriptions across restarts).
+      - key: DATABASE_URL
+        sync: false
+      # Optional: turns on the Deep AI scan.
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      # Optional: subscriptions.
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: STRIPE_PRICE_CREATOR
+        sync: false
+      - key: STRIPE_PRICE_STUDIO
+        sync: false

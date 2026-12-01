@@ -1,4 +1,12 @@
-"""User accounts, subscription plans and usage quotas (SQLite)."""
+"""User accounts, subscription plans and usage quotas.
+
+Storage:
+  * ``DATABASE_URL`` set (postgres://...)  -> PostgreSQL (use this when hosting, e.g. a free Neon DB).
+  * otherwise                             -> local SQLite file at ``DATABASE_PATH`` (default data/app.db).
+
+Free hosts such as Render wipe local files on every restart/deploy, so accounts
+and subscriptions only persist there when DATABASE_URL points at Postgres.
+"""
 
 from __future__ import annotations
 
@@ -11,7 +19,14 @@ from typing import Optional
 
 from werkzeug.security import check_password_hash, generate_password_hash
 
-DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "data", "app.db"))
+try:
+    import psycopg
+    from psycopg.rows import dict_row
+except ImportError:  # pragma: no cover - only needed for Postgres
+    psycopg = None
+
+DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "app.db"))
+DATABASE_URL = os.environ.get("DATABASE_URL", "")
 
 # scans = quick heuristic checks, deep = Claude agent investigations (per calendar month)
 PLANS = {
@@ -23,68 +38,119 @@ PLANS = {
 PAID_PLANS = ("creator", "studio")
 ACTIVE_STATUSES = ("active", "trialing", "past_due")
 
-_lock = threading.Lock()
-_db_path_initialized: Optional[str] = None
+_init_lock = threading.Lock()
+_initialized_for: Optional[str] = None
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    id {id_type},
+    email TEXT UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    plan TEXT NOT NULL DEFAULT 'free',
+    subscription_status TEXT,
+    stripe_customer_id TEXT UNIQUE,
+    stripe_subscription_id TEXT,
+    current_period_end BIGINT,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS usage (
+    subject TEXT NOT NULL,
+    period TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (subject, period, kind)
+);
+CREATE TABLE IF NOT EXISTS processed_events (
+    id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL
+);
+"""
 
 
-def _connect() -> sqlite3.Connection:
-    global _db_path_initialized
-    path = DB_PATH
-    if _db_path_initialized != path:
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    conn = sqlite3.connect(path, timeout=10)
-    conn.row_factory = sqlite3.Row
-    if _db_path_initialized != path:
-        _init(conn)
-        _db_path_initialized = path
-    return conn
+class _Conn:
+    """Tiny adapter so the same SQL (with ``?`` placeholders) runs on SQLite and Postgres."""
+
+    def __init__(self, raw, is_pg: bool):
+        self.raw = raw
+        self.is_pg = is_pg
+
+    def execute(self, sql: str, params: tuple = ()):
+        if self.is_pg:
+            sql = sql.replace("?", "%s")
+        return self.raw.execute(sql, params)
+
+    def one(self, sql: str, params: tuple = ()) -> Optional[dict]:
+        row = self.execute(sql, params).fetchone()
+        return dict(row) if row is not None else None
+
+    def all(self, sql: str, params: tuple = ()) -> list:
+        return [dict(r) for r in self.execute(sql, params).fetchall()]
+
+
+def _use_postgres() -> bool:
+    return DATABASE_URL.startswith(("postgres://", "postgresql://"))
+
+
+def _integrity_errors() -> tuple:
+    errs = [sqlite3.IntegrityError]
+    if psycopg is not None:
+        errs.append(psycopg.errors.IntegrityError)
+    return tuple(errs)
+
+
+def _open() -> _Conn:
+    if _use_postgres():
+        if psycopg is None:
+            raise RuntimeError("DATABASE_URL is set but psycopg is not installed.")
+        return _Conn(psycopg.connect(DATABASE_URL, row_factory=dict_row, connect_timeout=10), True)
+    os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
+    raw = sqlite3.connect(DB_PATH, timeout=15)
+    raw.row_factory = sqlite3.Row
+    return _Conn(raw, False)
+
+
+def _ensure_schema(conn: _Conn) -> None:
+    global _initialized_for
+    key = DATABASE_URL if _use_postgres() else DB_PATH
+    if _initialized_for == key:
+        return
+    with _init_lock:
+        if _initialized_for == key:
+            return
+        ddl = _SCHEMA.format(
+            id_type="BIGSERIAL PRIMARY KEY" if conn.is_pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
+        )
+        for stmt in filter(None, (s.strip() for s in ddl.split(";"))):
+            conn.execute(stmt)
+        conn.raw.commit()
+        _initialized_for = key
 
 
 @contextmanager
 def _db():
-    """Connection that commits on success and is always closed."""
-    conn = _connect()
+    """Connection that commits on success, rolls back on error and is always closed."""
+    conn = _open()
     try:
-        with conn:
-            yield conn
+        _ensure_schema(conn)
+        yield conn
+        conn.raw.commit()
+    except Exception:
+        conn.raw.rollback()
+        raise
     finally:
-        conn.close()
-
-
-def _init(conn: sqlite3.Connection) -> None:
-    conn.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            email TEXT UNIQUE NOT NULL,
-            password_hash TEXT NOT NULL,
-            plan TEXT NOT NULL DEFAULT 'free',
-            subscription_status TEXT,
-            stripe_customer_id TEXT UNIQUE,
-            stripe_subscription_id TEXT,
-            current_period_end INTEGER,
-            created_at TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS usage (
-            subject TEXT NOT NULL,
-            period TEXT NOT NULL,
-            kind TEXT NOT NULL,
-            count INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY (subject, period, kind)
-        );
-        CREATE TABLE IF NOT EXISTS processed_events (
-            id TEXT PRIMARY KEY,
-            created_at TEXT NOT NULL
-        );
-        """
-    )
-    conn.commit()
+        conn.raw.close()
 
 
 def set_db_path(path: str) -> None:
-    """Point the module at another database (used by tests)."""
-    global DB_PATH
-    DB_PATH = path
+    """Use a local SQLite file (used by tests)."""
+    global DB_PATH, DATABASE_URL, _initialized_for
+    DB_PATH, DATABASE_URL, _initialized_for = path, "", None
+
+
+def set_database_url(url: str) -> None:
+    """Use a Postgres database (used by tests)."""
+    global DATABASE_URL, _initialized_for
+    DATABASE_URL, _initialized_for = url, None
 
 
 def _now() -> str:
@@ -102,46 +168,41 @@ def create_user(email: str, password: str) -> dict:
         raise ValueError("Enter a valid email address.")
     if len(password or "") < 8:
         raise ValueError("Password must be at least 8 characters.")
-    with _lock, _db() as conn:
-        try:
-            cur = conn.execute(
-                "INSERT INTO users (email, password_hash, created_at) VALUES (?, ?, ?)",
+    try:
+        with _db() as conn:
+            row = conn.one(
+                "INSERT INTO users (email, password_hash, created_at) VALUES (?, ?, ?) RETURNING *",
                 (email, generate_password_hash(password), _now()),
             )
-        except sqlite3.IntegrityError:
-            raise ValueError("An account with this email already exists.")
-        return get_user(cur.lastrowid, conn)
+    except _integrity_errors():
+        raise ValueError("An account with this email already exists.")
+    return _public(row)
 
 
 def authenticate(email: str, password: str) -> Optional[dict]:
     email = (email or "").strip().lower()
     with _db() as conn:
-        row = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+        row = conn.one("SELECT * FROM users WHERE email = ?", (email,))
     if row and check_password_hash(row["password_hash"], password or ""):
         return _public(row)
     return None
 
 
-def get_user(user_id, conn: Optional[sqlite3.Connection] = None) -> Optional[dict]:
+def get_user(user_id) -> Optional[dict]:
     if user_id is None:
         return None
-    own = conn is None
-    conn = conn or _connect()
-    try:
-        row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
-        return _public(row) if row else None
-    finally:
-        if own:
-            conn.close()
+    with _db() as conn:
+        row = conn.one("SELECT * FROM users WHERE id = ?", (int(user_id),))
+    return _public(row) if row else None
 
 
 def find_user_by_customer(customer_id: str) -> Optional[dict]:
     with _db() as conn:
-        row = conn.execute("SELECT * FROM users WHERE stripe_customer_id = ?", (customer_id,)).fetchone()
+        row = conn.one("SELECT * FROM users WHERE stripe_customer_id = ?", (customer_id,))
     return _public(row) if row else None
 
 
-def _public(row: sqlite3.Row) -> dict:
+def _public(row: dict) -> dict:
     d = dict(row)
     d.pop("password_hash", None)
     d["effective_plan"] = effective_plan(d)
@@ -158,7 +219,7 @@ def effective_plan(user: Optional[dict]) -> str:
 
 
 def set_stripe_customer(user_id: int, customer_id: str) -> None:
-    with _lock, _db() as conn:
+    with _db() as conn:
         conn.execute("UPDATE users SET stripe_customer_id = ? WHERE id = ?", (customer_id, user_id))
 
 
@@ -167,7 +228,7 @@ def update_subscription(user_id: int, *, plan: str, status: Optional[str],
                         customer_id: Optional[str] = None) -> None:
     if plan not in PLANS:
         plan = "free"
-    with _lock, _db() as conn:
+    with _db() as conn:
         conn.execute(
             """UPDATE users SET plan = ?, subscription_status = ?, stripe_subscription_id = ?,
                current_period_end = ?, stripe_customer_id = COALESCE(?, stripe_customer_id)
@@ -178,50 +239,51 @@ def update_subscription(user_id: int, *, plan: str, status: Optional[str],
 
 def mark_event_processed(event_id: str) -> bool:
     """Record a webhook event id. Returns False if it was already processed."""
-    with _lock, _db() as conn:
-        try:
-            conn.execute("INSERT INTO processed_events (id, created_at) VALUES (?, ?)", (event_id, _now()))
-            return True
-        except sqlite3.IntegrityError:
-            return False
+    with _db() as conn:
+        row = conn.one(
+            "INSERT INTO processed_events (id, created_at) VALUES (?, ?) ON CONFLICT (id) DO NOTHING RETURNING id",
+            (event_id, _now()),
+        )
+    return row is not None
 
 
 # ---------------------------------------------------------------- usage
 def usage_for(subject: str) -> dict:
     with _db() as conn:
-        rows = conn.execute(
+        rows = conn.all(
             "SELECT kind, count FROM usage WHERE subject = ? AND period = ?",
             (subject, current_period()),
-        ).fetchall()
+        )
     out = {"scans": 0, "deep": 0}
     out.update({r["kind"]: r["count"] for r in rows})
     return out
 
 
 def try_consume(subject: str, plan: str, kind: str) -> bool:
-    """Atomically use one unit of quota. Returns False when the limit is reached."""
+    """Atomically use one unit of quota. Returns False when the limit is reached.
+
+    A single upsert with a WHERE guard keeps this correct across several server
+    processes without any application-level lock.
+    """
     limit = PLANS.get(plan, PLANS["anonymous"])[kind]
-    period = current_period()
-    with _lock, _db() as conn:
-        row = conn.execute(
-            "SELECT count FROM usage WHERE subject = ? AND period = ? AND kind = ?",
-            (subject, period, kind),
-        ).fetchone()
-        used = row["count"] if row else 0
-        if used >= limit:
-            return False
-        conn.execute(
+    if limit <= 0:
+        return False
+    with _db() as conn:
+        row = conn.one(
             """INSERT INTO usage (subject, period, kind, count) VALUES (?, ?, ?, 1)
-               ON CONFLICT(subject, period, kind) DO UPDATE SET count = count + 1""",
-            (subject, period, kind),
+               ON CONFLICT (subject, period, kind) DO UPDATE SET count = usage.count + 1
+               WHERE usage.count < ?
+               RETURNING count""",
+            (subject, current_period(), kind, limit),
         )
-        return True
+    return row is not None
 
 
 def refund(subject: str, kind: str) -> None:
     """Give a unit back (used when an analysis fails for reasons outside the user's control)."""
-    with _lock, _db() as conn:
+    with _db() as conn:
         conn.execute(
-            "UPDATE usage SET count = MAX(count - 1, 0) WHERE subject = ? AND period = ? AND kind = ?",
+            """UPDATE usage SET count = CASE WHEN count > 0 THEN count - 1 ELSE 0 END
+               WHERE subject = ? AND period = ? AND kind = ?""",
             (subject, current_period(), kind),
         )

@@ -37,7 +37,7 @@ Flask web app that checks whether a video (upload or YouTube link) is AI-generat
 
 Change limits in `accounts.PLANS` and the prices shown in `templates/index.html`.
 
-## Configuration (Secrets / environment variables)
+## Configuration (environment variables)
 
 | Variable | Needed for |
 |----------|------------|
@@ -48,7 +48,8 @@ Change limits in `accounts.PLANS` and the prices shown in `templates/index.html`
 | `STRIPE_PRICE_CREATOR`, `STRIPE_PRICE_STUDIO` | Recurring monthly Price IDs from Stripe |
 | `STRIPE_WEBHOOK_SECRET` | Signing secret of the webhook endpoint |
 | `PUBLIC_BASE_URL` | Optional, e.g. `https://yourdomain.com` (checkout return URLs) |
-| `DATABASE_PATH` | Optional, defaults to `data/app.db` |
+| `DATABASE_URL` | **Required when hosting** – Postgres connection string (free at neon.tech). Without it a local SQLite file is used, which free hosts wipe on every restart |
+| `DATABASE_PATH` | Optional SQLite file for local use, defaults to `data/app.db` |
 | `SESSION_COOKIE_SECURE=1` | Set when served over HTTPS |
 | `RESEND_API_KEY`, `FEEDBACK_EMAIL` | Optional feedback emails |
 
@@ -61,14 +62,48 @@ Change limits in `accounts.PLANS` and the prices shown in `templates/index.html`
 3. Enable the Customer Portal (Settings → Billing → Customer portal) so users can cancel / switch plans.
 4. Set the secrets above and redeploy. Test with Stripe test-mode keys and card `4242 4242 4242 4242` first.
 
-## Run
+## Deploy for free (Render + Neon)
+
+The repo includes a `Dockerfile` (with ffmpeg) and a `render.yaml` blueprint.
+
+1. **Database (free, permanent):** sign up at <https://neon.tech>, create a project, and copy the
+   connection string (it looks like `postgresql://user:pass@ep-xxx.neon.tech/neondb?sslmode=require`).
+2. **Website:** sign up at <https://render.com> with GitHub → **New +** → **Blueprint** → pick this
+   repository → Render reads `render.yaml`.
+3. When asked, paste `DATABASE_URL` (from step 1). `ANTHROPIC_API_KEY` and the `STRIPE_*` values are
+   optional and can be added later under the service's **Environment** tab. `SECRET_KEY` is generated for you.
+4. Click **Apply**. The first build takes a few minutes; your site will be at
+   `https://ai-video-detector.onrender.com` (or similar).
+5. For subscriptions, use that address in the Stripe webhook URL: `https://YOUR-APP.onrender.com/api/stripe/webhook`.
+
+Every push to `main` redeploys automatically.
+
+Free-plan limits to know about:
+- The site sleeps after 15 minutes without visitors; the next visit takes about a minute to wake it.
+- 512 MB of memory, so very large uploads can be slow.
+- YouTube often blocks downloads from cloud servers. When that happens, link checks fall back to the
+  video's title/description/tags only; uploads are unaffected.
+
+## Run locally
 
 ```bash
-pip install -r requirements.txt   # also needs ffmpeg on the system
-python app.py                     # dev
-gunicorn --bind=0.0.0.0:5000 --workers=2 --threads=4 --timeout=300 app:app   # prod
+pip install -r requirements.txt   # also needs ffmpeg installed
+python app.py                     # http://localhost:5000
 ```
 
-The long `--timeout` matters: a deep scan can take 30–90 seconds.
+Or with Docker:
+
+```bash
+docker build -t ai-detector . && docker run -p 10000:10000 ai-detector
+```
+
+## Tests
+
+```bash
+python -m pytest                                      # SQLite
+TEST_DATABASE_URL=postgresql://... python -m pytest   # same tests against Postgres
+```
+
+GitHub Actions runs both on every push (`.github/workflows/tests.yml`).
 
 Uploaded videos are deleted right after analysis.

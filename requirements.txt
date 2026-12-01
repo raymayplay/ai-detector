@@ -7,4 +7,5 @@ numpy>=1.26
 anthropic>=2.14
 stripe>=10
 resend>=2
+psycopg[binary]>=3.2
 pytest>=8

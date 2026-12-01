@@ -29,6 +29,11 @@ FEEDBACK_EMAIL = os.environ.get('FEEDBACK_EMAIL', 'mokshoswal152@gmail.com')
 FEEDBACK_LOG = os.path.join(BASE_DIR, 'feedback.log')
 
 app = Flask(__name__, template_folder='templates')
+if os.environ.get('TRUST_PROXY', '1') == '1':
+    # Hosts like Render put one proxy in front of the app; trust its forwarded
+    # client IP and https scheme (used for quotas and Stripe return URLs).
+    from werkzeug.middleware.proxy_fix import ProxyFix
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
 UPLOAD_FOLDER = os.path.join(BASE_DIR, 'uploads')
 ALLOWED_EXTENSIONS = {'mp4', 'mov', 'avi', 'mkv', 'webm', 'flv', 'm4v'}
@@ -71,11 +76,6 @@ def current_user():
 
 
 def client_ip() -> str:
-    # Behind one trusted proxy (Replit, Render, Fly, etc.) the client is the first X-Forwarded-For hop.
-    if os.environ.get('TRUST_PROXY', '1') == '1':
-        fwd = request.headers.get('X-Forwarded-For', '')
-        if fwd:
-            return fwd.split(',')[0].strip()
     return request.remote_addr or 'unknown'
 
 

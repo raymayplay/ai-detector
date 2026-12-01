@@ -62,7 +62,16 @@ def app_client(tmp_path, monkeypatch):
     import accounts
     import app as app_module
 
-    accounts.set_db_path(str(tmp_path / "test.db"))
+    pg_url = os.environ.get("TEST_DATABASE_URL")
+    if pg_url:
+        # Run the same suite against Postgres: start each test from empty tables.
+        import psycopg
+        accounts.set_database_url(pg_url)
+        accounts.get_user(0)  # creates the schema
+        with psycopg.connect(pg_url) as conn:
+            conn.execute("TRUNCATE users, usage, processed_events RESTART IDENTITY")
+    else:
+        accounts.set_db_path(str(tmp_path / "test.db"))
     monkeypatch.setattr(app_module, "FEEDBACK_LOG", str(tmp_path / "feedback.log"))
     monkeypatch.delenv("RESEND_API_KEY", raising=False)
     for key in ("STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PRICE_CREATOR", "STRIPE_PRICE_STUDIO"):
